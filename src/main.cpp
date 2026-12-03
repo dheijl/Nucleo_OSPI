@@ -21,6 +21,17 @@
 // prescaler divides it by 2, so any whole MHz is possible (the same trick as
 // PLL3 for SPI1 in Nucleo_SPI). PLL2 also feeds SDMMC, which is not used here.
 
+//  A few things to look at:
+//
+// PE2 / IO2: whether CN10 - 25 is actually connected with SB67 at its default.
+// A continuity check from CN10 - 25 to CN11 - 46 will tell you; if it isn't, 
+// use CN9-14 as the README says.
+// OCTOSPI kernel clock : the highest allowed value(2 × CLK) is still unchecked in RM0468, 
+// so don't go near the 140 MHz cap until that's confirmed.
+// Transaction format : the opcodes, the default of 8 dummy cycles, and read - then - write 
+// are placeholders. Change them freely when you design the Au side.
+// When ready for the Au version, the first step is picking 12 pins in bank 14 next to C45.
+
 #include <Arduino.h>
 
 #define DEBUG
@@ -56,16 +67,16 @@ struct OspiPin {
 // Weak pull-ups on NCS and the data lines keep them defined while nobody
 // drives them (bus turnaround, Au not connected), as the core's pin map does.
 static const OspiPin ospi_pins[] = {
-  {GPIOG, GPIO_PIN_6, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP}, // NCS
-  {GPIOF, GPIO_PIN_10, GPIO_AF9_OCTOSPIM_P1, GPIO_NOPULL}, // CLK
-  {GPIOD, GPIO_PIN_11, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP}, // IO0
-  {GPIOD, GPIO_PIN_12, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP}, // IO1
-  {GPIOE, GPIO_PIN_2, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP},  // IO2
-  {GPIOD, GPIO_PIN_13, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP}, // IO3
-  {GPIOE, GPIO_PIN_7, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP}, // IO4
-  {GPIOE, GPIO_PIN_8, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP}, // IO5
-  {GPIOE, GPIO_PIN_9, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP}, // IO6
-  {GPIOE, GPIO_PIN_10, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP}, // IO7
+  { GPIOG, GPIO_PIN_6, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP }, // NCS
+  { GPIOF, GPIO_PIN_10, GPIO_AF9_OCTOSPIM_P1, GPIO_NOPULL }, // CLK
+  { GPIOD, GPIO_PIN_11, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP }, // IO0
+  { GPIOD, GPIO_PIN_12, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP }, // IO1
+  { GPIOE, GPIO_PIN_2, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP },  // IO2
+  { GPIOD, GPIO_PIN_13, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP }, // IO3
+  { GPIOE, GPIO_PIN_7, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP }, // IO4
+  { GPIOE, GPIO_PIN_8, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP }, // IO5
+  { GPIOE, GPIO_PIN_9, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP }, // IO6
+  { GPIOE, GPIO_PIN_10, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP }, // IO7
 };
 
 // Bring-up starts slow (README.md, "Bring-up order").
