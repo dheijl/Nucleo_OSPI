@@ -1,17 +1,20 @@
-// OCTOSPI controller for the Alchitry Au octal SPI test (AlchitryAuTests,
-// sck_sv_ospi, not written yet). The octal follow-up to Nucleo_SPI.
+// OCTOSPI controller for the Alchitry Au octal SPI test (FPGA side:
+// AlchitryAuTests/nucleo_ospi). The octal follow-up to Nucleo_SPI.
 //
 // Loop: wait for DRQ from the Au, read 196 bytes from the Au (READ command),
 // then write the "quick brown fox" text to the Au (WRITE command), and print
 // what was sent and received as "TX: <hex>" / "RX: <hex>" lines on Serial (the
 // ST-LINK virtual COM port, 115200 baud).
 //
-// The transaction format below is PROVISIONAL: it has to be settled together
-// with the FPGA design (see README.md, "Transaction format").
+// Transaction format (README.md, "Transaction format"): the instruction is
+// always 8 cycles on IO0, and the opcode tells the Au how many lines the data
+// uses (the usual flash opcodes for 1-1-1, 1-1-4 and 1-1-8). Reads have 8
+// dummy cycles: the Au design has that number built in (DUMMY in
+// alchitry_top.sv), so d<n> with another value shifts the read data.
 //
 // Serial commands (end with a newline):
 //   f<MHz>   set CLK, e.g. "f50" (whole MHz, 2..MAX_CLK_MHZ)
-//   l<n>     bus width for all phases: l1, l4 or l8
+//   l<n>     data bus width: l1, l4 or l8 (the instruction is always 1 line)
 //   d<n>     dummy cycles before the read data, 0..31
 //   s<n>     sample shift: s0 = none, s1 = half a cycle later
 //   t        do one transaction now, without waiting for DRQ (scope checks)
@@ -28,9 +31,10 @@
 // use CN9-14 as the README says.
 // OCTOSPI kernel clock : the highest allowed value(2 × CLK) is still unchecked in RM0468, 
 // so don't go near the 140 MHz cap until that's confirmed.
-// Transaction format : the opcodes, the default of 8 dummy cycles, and read - then - write 
-// are placeholders. Change them freely when you design the Au side.
-// When ready for the Au version, the first step is picking 12 pins in bank 14 next to C45.
+// Sample shift: the Au changes read data on the falling CLK edge. Without
+// sample shift (s0) it is sampled half a cycle later, which limits CLK to
+// about 48 MHz (Au timing analysis, slow corner); s1 gives it a full cycle,
+// about 97 MHz.
 
 #include <Arduino.h>
 
@@ -85,10 +89,11 @@ constexpr uint32_t START_CLK_MHZ = 10;
 // check the highest OCTOSPI kernel clock in RM0468 before going near this.
 constexpr uint32_t MAX_CLK_MHZ = 140;
 
-// Provisional transaction format: 8-bit instruction, no address, dummy cycles
-// only before read data, everything on the same number of lines.
-constexpr uint8_t OP_WRITE = 0x02; // controller -> Au
-constexpr uint8_t OP_READ = 0x03;  // Au -> controller
+// Transaction format: 8-bit instruction on 1 line, no address, dummy cycles
+// only before read data, data on `lines` lines. The opcode gives the width.
+//                    1 line  4 lines  8 lines
+// write (-> Au)       0x02    0x32     0x82
+// read  (Au ->)       0x03    0x6B     0x8B  (see write_op/read_op)
 constexpr uint32_t START_LINES = 1;
 constexpr uint32_t START_DUMMY = 8;
 
@@ -99,6 +104,15 @@ static uint32_t clk_mhz = 0;
 static uint32_t lines = START_LINES;
 static uint32_t dummy = START_DUMMY;
 static bool sample_shift = false;
+
+static uint8_t write_op()
+{
+  return lines == 8 ? 0x82 : lines == 4 ? 0x32 : 0x02;
+}
+static uint8_t read_op()
+{
+  return lines == 8 ? 0x8B : lines == 4 ? 0x6B : 0x03;
+}
 
 const char* tqbf =
 "the quick brown fox jumps over the lazy dog0123456789THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG\r\n\
@@ -156,9 +170,9 @@ static void transaction()
   Serial.println();
 #endif
   auto st = micros();
-  bool ok = ospi_cmd(OP_READ, dummy, count)
+  bool ok = ospi_cmd(read_op(), dummy, count)
     && HAL_OSPI_Receive(&hospi, rxbuf, OSPI_TIMEOUT_MS) == HAL_OK
-    && ospi_cmd(OP_WRITE, 0, count)
+    && ospi_cmd(write_op(), 0, count)
     && HAL_OSPI_Transmit(&hospi, txbuf, OSPI_TIMEOUT_MS) == HAL_OK;
   auto et = micros();
   digitalToggle(LED_GREEN);
@@ -290,18 +304,15 @@ static bool ospi_init()
 // data phase follows with HAL_OSPI_Transmit or HAL_OSPI_Receive.
 static bool ospi_cmd(uint8_t op, uint32_t ndummy, uint32_t nbytes)
 {
-  uint32_t imode, dmode;
+  uint32_t dmode;
   switch (lines) {
   case 8:
-    imode = HAL_OSPI_INSTRUCTION_8_LINES;
     dmode = HAL_OSPI_DATA_8_LINES;
     break;
   case 4:
-    imode = HAL_OSPI_INSTRUCTION_4_LINES;
     dmode = HAL_OSPI_DATA_4_LINES;
     break;
   default:
-    imode = HAL_OSPI_INSTRUCTION_1_LINE;
     dmode = HAL_OSPI_DATA_1_LINE;
     break;
   }
@@ -309,7 +320,7 @@ static bool ospi_cmd(uint8_t op, uint32_t ndummy, uint32_t nbytes)
   c.OperationType = HAL_OSPI_OPTYPE_COMMON_CFG;
   c.FlashId = HAL_OSPI_FLASH_ID_1;
   c.Instruction = op;
-  c.InstructionMode = imode;
+  c.InstructionMode = HAL_OSPI_INSTRUCTION_1_LINE; // always: the opcode gives the data width
   c.InstructionSize = HAL_OSPI_INSTRUCTION_8_BITS;
   c.InstructionDtrMode = HAL_OSPI_INSTRUCTION_DTR_DISABLE;
   c.AddressMode = HAL_OSPI_ADDRESS_NONE;

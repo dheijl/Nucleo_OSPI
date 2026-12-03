@@ -2,9 +2,9 @@
 
 NUCLEO-H723ZG (STM32H723ZG) as an **OCTOSPI controller** for the Alchitry Au.
 This is the octal follow-up to [Nucleo_SPI](../Nucleo_SPI), which runs single-bit
-SPI1 mode 1 reliably up to 88 MHz. The FPGA side (`sck_sv_ospi` in
-AlchitryAuTests) doesn't exist yet. The plan is in
-`AlchitryAuTests/teensy_spi/OCTOSPI_H723_notes.md`.
+SPI1 mode 1 reliably up to 88 MHz. The FPGA side is `nucleo_ospi` in
+AlchitryAuTests (wiring, design and timing in its README). The original plan
+is in `AlchitryAuTests/teensy_spi/OCTOSPI_H723_notes.md`.
 
 PlatformIO, `env:nucleo_h723zg`, STM32duino Arduino with direct `HAL_OSPI_*`
 calls, `upload_protocol = stlink`. `Serial` is USART3, the ST-LINK virtual COM
@@ -45,6 +45,9 @@ are in `AlchitryAuTests/nucleo_spi`.
 - All of these pins are `_h` I/Os (high-speed capable). The firmware sets them
   to very high speed and turns on the I/O compensation cell, the conditions
   the datasheet's OCTOSPI timings assume.
+- Two things to watch while wiring: IO2 goes to CN9-14 on the Nucleo, not CN10-25.
+  With the default solder bridges, CN10-25 may not be connected.
+  Use several ground wires, including CN9-12, which sits next to CLK.
 
 ### Why CLK is on PF10 and not PB2
 
@@ -124,26 +127,37 @@ highest OCTOSPI kernel clock (2 x CLK) is still to be checked in RM0468.
 | Command  | Action                                                   |
 | -------- | -------------------------------------------------------- |
 | `f<MHz>` | set CLK, e.g. `f50` (2..140)                             |
-| `l<n>`   | bus width for all phases: `l1`, `l4` or `l8`             |
-| `d<n>`   | dummy cycles before read data, 0..31                     |
+| `l<n>`   | data bus width: `l1`, `l4` or `l8`                       |
+| `d<n>`   | dummy cycles before read data, 0..31 (the Au needs 8)    |
 | `s<n>`   | sample shift: `s0` none, `s1` half a cycle later         |
 | `t`      | one transaction now, without DRQ (scope checks)          |
 | `?`      | print CLK and bus settings                               |
 
-### Transaction format (provisional)
+### Transaction format
 
-This is a placeholder until the FPGA design settles it (the "next step" in the
-OCTOSPI notes). It's all SDR, with no address phase and CLK low while NCS is
-high (clock mode 0):
+Settled with the FPGA design (`AlchitryAuTests/nucleo_ospi`). All SDR, no
+address phase, CLK low while NCS is high (clock mode 0). The instruction is
+always 8 cycles on IO0, and the opcode tells the Au how many lines the data
+uses. These are the usual flash opcodes for 1-1-1, 1-1-4 and 1-1-8:
 
-| Transaction | Instruction | Dummy cycles      | Data                      |
-| ----------- | ----------- | ----------------- | ------------------------- |
-| read        | `0x03`      | `d<n>`, default 8 | 196 bytes, Au -> Nucleo   |
-| write       | `0x02`      | 0                 | 196 bytes, Nucleo -> Au   |
+| Transaction | `l1`   | `l4`   | `l8`   | Dummy cycles | Data                    |
+| ----------- | ------ | ------ | ------ | ------------ | ----------------------- |
+| read        | `0x03` | `0x6B` | `0x8B` | 8            | 196 bytes, Au -> Nucleo |
+| write       | `0x02` | `0x32` | `0x82` | 0            | 196 bytes, Nucleo -> Au |
 
-The instruction and data use the same number of lines (`l<n>`). During the
-dummy cycles of a read the bus turns around: the Nucleo stops driving and the
-Au starts. Data lines have weak pull-ups.
+- 1-line data: write on IO0, read on IO1. 4-line: IO0-IO3, high nibble
+  first. 8-line: IO0-IO7.
+- The Au has 8 dummy cycles built in. `d<n>` with another value shifts the
+  read data by whole cycles, which is only useful as a check.
+- During the dummy cycles the bus turns around: the Nucleo stops driving
+  after the instruction, and the Au starts one cycle before the data. Data
+  lines have weak pull-ups.
+- A read returns the Au's current line, then 0xFF filler. Unknown opcodes
+  are ignored.
+- **Sample shift:** the Au changes read data on the falling CLK edge, as a
+  flash does. With `s0` it is sampled half a cycle later, which limits CLK
+  to about 48 MHz (slow-corner timing analysis of the Au design). Use `s1`
+  above that: a full cycle, about 97 MHz.
 
 ## Bring-up order
 
@@ -156,7 +170,6 @@ From the OCTOSPI notes:
 
 ## Au side
 
-All 12 signals (8 data, CLK, NCS, DQS, DRQ) have to be in the same Au I/O bank
-as the clock-capable SCK pin (C45 = N11, MRCC, bank 14), because BUFIO only
-reaches its own bank. Check this against the Br/Au pin table before choosing
-the Au pins.
+`AlchitryAuTests/nucleo_ospi`. All of its OCTOSPI pins are in bank 14 with
+the clock-capable CLK pin (C45), because BUFIO only reaches its own bank. The
+wiring table is in that README.
