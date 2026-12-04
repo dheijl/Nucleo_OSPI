@@ -30,7 +30,7 @@ are in `AlchitryAuTests/nucleo_spi`.
 | CLK    | PF10    | 9   | CN9-11 (or CN12-42)     | A5              | SB60 ON (default); GND next to it, CN9-12 |
 | IO0    | PD11    | 9   | CN10-23                 | D30             |                                           |
 | IO1    | PD12    | 9   | CN10-21                 | D29             |                                           |
-| IO2    | PE2     | 9   | CN9-14 (or CN11-46)     | D56             | see [PE2](#pe2-io2)                       |
+| IO2    | PF7     | 10  | CN9-26 (or CN11-11)     | D62             | was PE2, see [IO2](#io2-pf7-not-pe2)      |
 | IO3    | PD13    | 9   | CN10-19                 | D28             |                                           |
 | IO4    | PE7     | 10  | CN10-20                 | D41             |                                           |
 | IO5    | PE8     | 10  | CN10-18                 | D42             |                                           |
@@ -45,8 +45,7 @@ are in `AlchitryAuTests/nucleo_spi`.
 - All of these pins are `_h` I/Os (high-speed capable). The firmware sets them
   to very high speed and turns on the I/O compensation cell, the conditions
   the datasheet's OCTOSPI timings assume.
-- Two things to watch while wiring: IO2 goes to CN9-14 on the Nucleo, not CN10-25.
-  With the default solder bridges, CN10-25 may not be connected.
+- Two things to watch while wiring: IO2 goes to CN9-26 (PF7) on the Nucleo.
   Use several ground wires, including CN9-12, which sits next to CLK.
 
 ### Why CLK is on PF10 and not PB2
@@ -64,7 +63,18 @@ DQS is part of the bring-up plan (step 4: DQS, then DTR). Putting CLK on PF10
 now keeps PB2 free for DQS, so nothing needs rewiring later. The other CLK
 pin, PA3, is AF12 and sits on CN9-1 (A0).
 
-### PE2 (IO2)
+### IO2: PF7, not PE2
+
+IO2 started on PE2 (CN9-14). On hardware (2026-12-04, all jumpers 10 cm)
+every line passed up to 95 MHz on 8 lines, and at 100 MHz every READ error
+was IO2 alone reading the previous bit (0x30 read as 0x34, 0x25 as 0x21...),
+while the other seven lines and all writes were fine. PE2 is the only data
+pin that also runs to a second Zio pin (below), which adds track and
+capacitance to the line. So IO2 moved to **PF7** (AF10, CN9-26, also on morpho
+CN11-11). If IO2 is still the late line on PF7, the cause is on the Au side
+(its IO2 pin T7 is paired with NCS).
+
+The original PE2 notes:
 
 PE2 is wired to two Zio pins, CN9-14 (D56, SAI_A_MCLK) and CN10-25 (D31,
 QSPI_BK1_IO2). By default SB67 is ON, and UM2407 Table 14 says that in that
@@ -130,6 +140,7 @@ highest OCTOSPI kernel clock (2 x CLK) is still to be checked in RM0468.
 | `l<n>`   | data bus width: `l1`, `l4` or `l8`                       |
 | `d<n>`   | dummy cycles before read data, 0..31 (the Au needs 8)    |
 | `s<n>`   | sample shift: `s0` none, `s1` half a cycle later         |
+| `y<n>`   | delay block: `y0` bypassed, `y1`..`y128` sample later (tap 1, unit n-1); see below |
 | `t`      | one transaction now, without DRQ (scope checks)          |
 | `?`      | print CLK and bus settings                               |
 
@@ -158,6 +169,27 @@ uses. These are the usual flash opcodes for 1-1-1, 1-1-4 and 1-1-8:
   flash does. With `s0` it is sampled half a cycle later, which limits CLK
   to about 48 MHz (slow-corner timing analysis of the Au design). Use `s1`
   above that: a full cycle, about 97 MHz.
+
+### Delay block (`y<n>`)
+
+The OCTOSPI's delay block (DLYB) delays its sampling clock. `y<n>` turns it on
+with tap 1 and unit delay n-1, without calibration. The delay is a fixed part
+(unknown, perhaps about 1 ns) plus n-1 unit steps, so it grows with n. `y0`
+bypasses the block. The `Bus:` line shows the setting.
+
+Why: at 97-100 MHz on 8 lines with `s1`, IO2 alone arrived too late, on every
+pin and wire tried (AlchitryAuTests `nucleo_ospi` README, "IO2 was the slow
+line"). Sampling a little later gives IO2 time, but takes hold margin from
+every line, because the Au changes data on the same falling edge that `s1`
+samples on. The real Au needs several ns to change its outputs, so a delay of
+a few ns should still be safe for hold.
+
+Calibration (LL `DelayBlock_Enable`, with the free-running clock on) was tried
+first. At CLK 100 MHz it ended at "1 tap per period, unit 126": the line could
+only just span one period of its input clock, apparently the 200 MHz kernel
+clock (5 ns), not CLK. So tap 1 at unit 126 is about 5 ns. At that setting
+reads timed out, and the driver then refused every later transfer (HAL error
+0x10) until reset. Since then a failed transfer calls `HAL_OSPI_Abort`.
 
 ## Bring-up order
 

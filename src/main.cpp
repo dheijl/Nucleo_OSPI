@@ -15,8 +15,12 @@
 // Serial commands (end with a newline):
 //   f<MHz>   set CLK, e.g. "f50" (whole MHz, 2..MAX_CLK_MHZ)
 //   l<n>     data bus width: l1, l4 or l8 (the instruction is always 1 line)
-//   d<n>     dummy cycles before the read data, 0..31
+//   d<n>     dummy cycles before the read data, 0..31. Must equal DUMMY
+//            in the Au's alchitry_top.sv (8, allowed 2..15; changing it
+//            there needs a rebuild and reflash), or every READ is shifted.
 //   s<n>     sample shift: s0 = none, s1 = half a cycle later
+//   y<n>     delay block: y0 = bypassed, y1..y128 = sample later by tap 1
+//            with unit delay n-1, not calibrated (see dlyb_init)
 //   t        do one transaction now, without waiting for DRQ (scope checks)
 //   ?        print the current settings
 //
@@ -26,9 +30,9 @@
 
 //  A few things to look at:
 //
-// PE2 / IO2: whether CN10 - 25 is actually connected with SB67 at its default.
-// A continuity check from CN10 - 25 to CN11 - 46 will tell you; if it isn't, 
-// use CN9-14 as the README says.
+// IO2 is on PF7 (CN9-26), not PE2: on PE2 (CN9-14) IO2 alone read the
+// previous bit at 100 MHz (2026-12-04), and PE2 also runs to CN10-25 and
+// CN11-46 (README.md, "IO2: PF7, not PE2").
 // OCTOSPI kernel clock : the highest allowed value(2 × CLK) is still unchecked in RM0468, 
 // so don't go near the 140 MHz cap until that's confirmed.
 // Sample shift: the Au changes read data on the falling CLK edge. Without
@@ -37,6 +41,7 @@
 // about 97 MHz.
 
 #include <Arduino.h>
+#include "stm32h7xx_ll_delayblock.h"
 
 #define DEBUG
 
@@ -47,7 +52,7 @@
 //    CLK  PF10  CN9-11   AF9   (A5; PB2 stays free for DQS)
 //    IO0  PD11  CN10-23  AF9
 //    IO1  PD12  CN10-21  AF9
-//    IO2  PE2   CN9-14   AF9   (or CN11-46; see README.md about SB67)
+//    IO2  PF7   CN9-26   AF10  (or CN11-11; was PE2 / CN9-14, see README.md)
 //    IO3  PD13  CN10-19  AF9
 //    IO4  PE7   CN10-20  AF10
 //    IO5  PE8   CN10-18  AF10
@@ -75,7 +80,7 @@ static const OspiPin ospi_pins[] = {
   { GPIOF, GPIO_PIN_10, GPIO_AF9_OCTOSPIM_P1, GPIO_NOPULL }, // CLK
   { GPIOD, GPIO_PIN_11, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP }, // IO0
   { GPIOD, GPIO_PIN_12, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP }, // IO1
-  { GPIOE, GPIO_PIN_2, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP },  // IO2
+  { GPIOF, GPIO_PIN_7, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP }, // IO2 (PF7; PE2 was late at 100 MHz)
   { GPIOD, GPIO_PIN_13, GPIO_AF9_OCTOSPIM_P1, GPIO_PULLUP }, // IO3
   { GPIOE, GPIO_PIN_7, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP }, // IO4
   { GPIOE, GPIO_PIN_8, GPIO_AF10_OCTOSPIM_P1, GPIO_PULLUP }, // IO5
@@ -95,7 +100,7 @@ constexpr uint32_t MAX_CLK_MHZ = 140;
 // write (-> Au)       0x02    0x32     0x82
 // read  (Au ->)       0x03    0x6B     0x8B  (see write_op/read_op)
 constexpr uint32_t START_LINES = 1;
-constexpr uint32_t START_DUMMY = 8;
+constexpr uint32_t START_DUMMY = 8; // = DUMMY in the Au's alchitry_top.sv
 
 constexpr uint32_t OSPI_TIMEOUT_MS = 100;
 
@@ -104,6 +109,10 @@ static uint32_t clk_mhz = 0;
 static uint32_t lines = START_LINES;
 static uint32_t dummy = START_DUMMY;
 static bool sample_shift = false;
+// Delay block (DLYB) on the sampling clock. At 97-100 MHz IO2 alone was late
+// (Au README, "IO2 was the slow line"); delaying the sampling a little helps
+// it, at the cost of hold margin on all lines. 0 = bypassed.
+static uint32_t dly_setting = 0; // y<n>: 0 = bypassed, else unit delay n-1 on tap 1
 
 static uint8_t write_op()
 {
@@ -124,6 +133,7 @@ static uint8_t rxbuf[256];
 static void init_pins();
 static bool set_clk(uint32_t mhz);
 static bool ospi_init();
+static bool dlyb_init();
 static bool ospi_cmd(uint8_t op, uint32_t ndummy, uint32_t nbytes);
 static void transaction();
 static void print_settings();
@@ -177,7 +187,11 @@ static void transaction()
   auto et = micros();
   digitalToggle(LED_GREEN);
   if (!ok) {
+    // 1 = timeout, 2 = transfer, 0x10 = invalid sequence (driver still busy)
     Serial.println("OCTOSPI transfer failed, HAL error 0x" + String(HAL_OSPI_GetError(&hospi), HEX));
+    // Without this the driver stays busy after a timeout and refuses every
+    // later transfer with error 0x10.
+    HAL_OSPI_Abort(&hospi);
     digitalWrite(LED_RED, HIGH);
     return;
   }
@@ -278,7 +292,7 @@ static bool ospi_init()
   hospi.Init.SampleShifting = sample_shift ? HAL_OSPI_SAMPLE_SHIFTING_HALFCYCLE : HAL_OSPI_SAMPLE_SHIFTING_NONE;
   hospi.Init.DelayHoldQuarterCycle = HAL_OSPI_DHQC_DISABLE;
   hospi.Init.ChipSelectBoundary = 0;
-  hospi.Init.DelayBlockBypass = HAL_OSPI_DELAY_BLOCK_BYPASSED;
+  hospi.Init.DelayBlockBypass = dly_setting ? HAL_OSPI_DELAY_BLOCK_USED : HAL_OSPI_DELAY_BLOCK_BYPASSED;
   hospi.Init.MaxTran = 0;
   hospi.Init.Refresh = 0;
   if (HAL_OSPI_Init(&hospi) != HAL_OK) {
@@ -297,6 +311,24 @@ static bool ospi_init()
     Serial.println("HAL_OSPIM_Config failed");
     return false;
   }
+  return dlyb_init();
+}
+
+// Delay block on the sampling clock, set by hand: tap 1 with unit delay
+// dly_setting - 1. Its delay is a fixed part (unknown, about 1 ns?) plus the
+// unit delay, and grows with dly_setting.
+// Calibration (LL DelayBlock_Enable, with the free-running clock on) was
+// tried first: at CLK 100 MHz it ended at "1 tap per period, unit 126", so
+// the line could only just span one period of its input clock, apparently
+// the 200 MHz kernel clock (5 ns), not CLK. Tap 1 at unit 126 is then about
+// 5 ns, far more than the fraction of a ns IO2 needs, and reads timed out.
+static bool dlyb_init()
+{
+  if (dly_setting == 0) {
+    DelayBlock_Disable(DLYB_OCTOSPI1);
+    return true;
+  }
+  DelayBlock_Configure(DLYB_OCTOSPI1, 1, dly_setting - 1);
   return true;
 }
 
@@ -342,7 +374,11 @@ static void print_settings()
   uint32_t kernel = pll2.PLL2_R_Frequency;
   uint32_t div = (OCTOSPI1->DCR2 & OCTOSPI_DCR2_PRESCALER) + 1;
   Serial.println("CLK: requested " + String(clk_mhz) + " MHz, kernel clock " + String(kernel / 1e6, 3) + " MHz / " + String(div) + " = " + String(kernel / div / 1e6, 3) + " MHz");
-  Serial.println("Bus: " + String(lines) + " line(s), " + String(dummy) + " dummy cycles, sample shift " + (sample_shift ? "half cycle" : "none"));
+  String dly = "bypassed";
+  if (dly_setting) {
+    dly = "y" + String(dly_setting) + " (tap 1, unit " + String(dly_setting - 1) + ", not calibrated)";
+  }
+  Serial.println("Bus: " + String(lines) + " line(s), " + String(dummy) + " dummy cycles, sample shift " + (sample_shift ? "half cycle" : "none") + ", delay block " + dly);
 }
 
 // check commands entered on serial port (see the top of this file);
@@ -387,6 +423,15 @@ static bool poll_commands()
     case 's':
       sample_shift = v != 0;
       set_clk(clk_mhz); // re-init with the new sample shift
+      break;
+    case 'y':
+      if (v <= 128) {
+        dly_setting = v;
+        set_clk(clk_mhz); // re-init with the new delay
+      }
+      else {
+        Serial.println("delay block setting must be 0..128");
+      }
       break;
     case 't':
       go = true;
