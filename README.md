@@ -200,6 +200,40 @@ From the OCTOSPI notes:
 3. Raise the clock in steps: 25, 50, 80, then 100 MHz and up.
 4. Add DQS (PB2), then DTR.
 
+## Results (2026-12-04)
+
+8 lines unless noted, `serial_test.py -i ... --length 196` (READ and WRITE
+checked). Details and failure patterns: AlchitryAuTests
+`nucleo_ospi/README.md`, "Hardware test results".
+
+| CLK        | sample shift | delay             | result                                 |
+| ---------- | ------------ | ----------------- | -------------------------------------- |
+| 10 MHz     | -            | `y0`              | 1, 4 and 8 lines OK                    |
+| 25, 50 MHz | -            | `y0`              | OK                                     |
+| 75-95 MHz  | `s1`         | `y0`              | 256/256 (90 MHz also on 4 lines)       |
+| 100 MHz    | `s1`         | `y0` / `y5..y128` | 0/64 / OK                              |
+| 105 MHz    | `s1`         | `y60..y120`       | OK (`y10` 25/64, `y30` 63/64)          |
+| 110 MHz    | `s1`         | `y90`             | **1000/1000** (110 MB/s)               |
+| 115 MHz    | `s1`         | `y110`            | 999/1000                               |
+| 120 MHz    | `s1`         | `y128`            | fails: IO2 only (ringing-like pattern) |
+
+Settings to use: **`f110,l8,s1,y90`** (the window is `y60..y128` at
+110 MHz). Without the delay block, 95 MHz is the limit.
+
+Found on the way:
+
+- **IO2 was the slow line** from 97 MHz up, on two Nucleo pins (PE2, PF7),
+  two Au pins and new wires: probably the Nucleo's own IO2 input path. The
+  delay block (`y<n>`), sampling all lines a little later, fixed it.
+- **NCS glitches** at 75-90 MHz on 4 and 8 lines: on the Au, IO2 and NCS
+  are a pin pair, and IO2 rising with other lines glitched NCS. Fixed on the
+  Au with an NCS glitch filter.
+- **After a failed transfer** the driver refused everything (HAL error
+  0x10) until `HAL_OSPI_Abort`, which the firmware now calls.
+
+The DTR follow-up, [Nucleo_OSPI_DTR](../Nucleo_OSPI_DTR), reaches 220 MB/s
+(110 MHz with DQS).
+
 ## Au side
 
 `AlchitryAuTests/nucleo_ospi`. All of its OCTOSPI pins are in bank 14 with
