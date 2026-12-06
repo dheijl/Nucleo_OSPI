@@ -143,6 +143,17 @@ highest OCTOSPI kernel clock (2 x CLK) is still to be checked in RM0468.
 | `y<n>`   | delay block: `y0` bypassed, `y1`..`y128` sample later (tap 1, unit n-1); see below |
 | `t`      | one transaction now, without DRQ (scope checks)          |
 | `?`      | print CLK and bus settings                               |
+| `r<n>`   | loopback test: n transfers (`r0` until stopped)          |
+| `n<n>`   | loopback bytes per transfer, 1..256 (default 256)        |
+| `z<n>`   | loopback data seed (default 1)                           |
+| `v<n>`   | `v1`: hex of the data after each loopback error          |
+
+**Loopback test** (`r<n>`, driven by AlchitryAuTests
+`nucleo_ospi/loop_test.py`): per transfer the Nucleo writes pseudo-random
+data with the Au's loop write (opcode + 0x10: stored, not echoed, no DRQ),
+reads it back with a loop read and compares; only errors, a progress line
+per second and a summary are printed (about 17,800 transfers of 256 bytes
+per second). Results under "Loopback runs" below.
 
 ### Transaction format
 
@@ -217,8 +228,34 @@ checked). Details and failure patterns: AlchitryAuTests
 | 115 MHz    | `s1`         | `y110`            | 999/1000                               |
 | 120 MHz    | `s1`         | `y128`            | fails: IO2 only (ringing-like pattern) |
 
-Settings to use: **`f110,l8,s1,y90`** (the window is `y60..y128` at
-110 MHz). Without the delay block, 95 MHz is the limit.
+These runs used ramp data only; random data changed the picture (next
+section).
+
+### Loopback runs with random data (2026-12-06)
+
+`r<n>` via `loop_test.py`, 256 random bytes per transfer, 8 lines, `s1 y60`
+unless noted; Br directly on the Au plus an extra GND wire twisted with
+IO3:
+
+| CLK            | bad transfers         | per transfer |
+| -------------- | --------------------- | ------------ |
+| 40, 50 MHz     | 0 / 100,000 each      | < 1e-5       |
+| 60 MHz         | 21 / 25 (IO2)         | ~0.8         |
+| 70, 75 MHz     | 101 / 1,203, 101 / 1,993 | 5e-2..8e-2 |
+| 80 MHz         | 29 / 100,000          | 3e-4         |
+| 85 MHz         | 3 / 100,000           | 3e-5         |
+| **90, 100 MHz** | **0 / 1,000,000 each** | < 1e-6     |
+| 110 MHz (`y90`) | 4 / 100,000          | 4e-5         |
+
+At 100 MHz: `y20` and `y40` fail (1e-3, 2e-4; IO1), `y60` (2 x 1,000,000,
+seeds 1 and 7), `y80` and `y100` are clean (100,000 each).
+
+Settings to use: **`f100,l8,s1,y80`** (100 MB/s), the middle of the tested
+window; 90 MHz works as well. 60-85 MHz is worse than 90-100 MHz: when 6-8
+lines switch the same way, a line that does something else is read as
+following them (IO0 and IO7 most), and the error rate grows with the half period between
+switching and sampling, until it is gone at 50 MHz. Details: AlchitryAuTests
+`nucleo_ospi/README.md`, "Loopback runs with random data".
 
 Found on the way:
 
@@ -231,8 +268,8 @@ Found on the way:
 - **After a failed transfer** the driver refused everything (HAL error
   0x10) until `HAL_OSPI_Abort`, which the firmware now calls.
 
-The DTR follow-up, [Nucleo_OSPI_DTR](../Nucleo_OSPI_DTR), reaches 220 MB/s
-(110 MHz with DQS).
+The DTR follow-up, [Nucleo_OSPI_DTR](../Nucleo_OSPI_DTR), reaches 160 MB/s
+with any data (80 MHz with DQS); 220 MB/s (110 MHz) only with ramp data.
 
 ## Au side
 
