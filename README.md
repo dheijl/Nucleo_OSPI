@@ -1,5 +1,14 @@
 # Nucleo_OSPI
 
+> **Superseded (2026-12-11):** SDR is now part of
+> [Nucleo_OSPI_DTR](https://github.com/dheijl/Nucleo_OSPI_DTR) (command
+> `s1` / `s2`: SDR without / with the sample shift), with the Au design
+> `nucleo_ospi_dtr` in AlchitryAuTests. That firmware has MDMA (a
+> continuously running CLK), PRBS tests and automatic calibration, and is
+> clean up to 140 MHz on 8 lines with `s2`. The results below were
+> measured with the HAL's byte-by-byte FIFO access, which stalls CLK
+> between data cycles. This firmware stays as history.
+
 NUCLEO-H723ZG (STM32H723ZG) as an **OCTOSPI controller** for the Alchitry Au.
 This is the octal follow-up to [Nucleo_SPI](../Nucleo_SPI), which runs single-bit
 SPI1 mode 1 reliably up to 88 MHz. The FPGA side is `nucleo_ospi` in
